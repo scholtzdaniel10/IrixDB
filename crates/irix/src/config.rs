@@ -1,12 +1,13 @@
 //! Configuration loading — data dir, bind address, auth settings.
 
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct Config {
     pub server: Option<ServerConfig>,
     pub data: Option<DataConfig>,
+    pub auth: Option<AuthConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -17,6 +18,12 @@ pub struct ServerConfig {
 #[derive(Debug, Clone, Deserialize)]
 pub struct DataConfig {
     pub dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AuthConfig {
+    /// JWT signing secret (required for auth). Overridden by IRIX_JWT_SECRET env.
+    pub jwt_secret: Option<String>,
 }
 
 impl Config {
@@ -52,5 +59,13 @@ impl Config {
             .and_then(|s| s.bind.as_deref())
             .unwrap_or(default)
             .to_string()
+    }
+
+    /// JWT secret for signing/verifying tokens. From config or IRIX_JWT_SECRET env.
+    pub fn jwt_secret(&self) -> Option<String> {
+        std::env::var("IRIX_JWT_SECRET")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.auth.as_ref().and_then(|a| a.jwt_secret.clone()))
     }
 }

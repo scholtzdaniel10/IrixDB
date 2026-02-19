@@ -1,5 +1,4 @@
-//! HTTP routes: collection CRUD, health.
-//! No auth in this skeleton; RBAC will wrap these later.
+//! HTTP routes: health (public), collection CRUD (JWT + RBAC).
 
 use axum::{
     extract::{Path, Query, State},
@@ -13,6 +12,7 @@ use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+use super::auth_extractor::AuthUser;
 use super::AppState;
 
 /// Query params for list (pagination).
@@ -26,10 +26,16 @@ pub struct ListQuery {
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 500;
+const USERS_COLLECTION: &str = "_users";
 
-pub fn router() -> Router<Arc<AppState>> {
+/// Public health check (no auth).
+pub async fn health_route() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok" }))
+}
+
+/// Protected collection routes; require valid JWT. RBAC: _users only for admin.
+pub fn protected_router() -> Router<Arc<AppState>> {
     Router::new()
-        .route("/health", get(health))
         .route("/collections/:name/documents", get(list_documents).post(insert_document))
         .route(
             "/collections/:name/documents/:id",
@@ -37,15 +43,25 @@ pub fn router() -> Router<Arc<AppState>> {
         )
 }
 
-async fn health() -> impl IntoResponse {
-    Json(serde_json::json!({ "status": "ok" }))
+fn rbac_forbid_collection(user: &AuthUser, collection: &str) -> Option<axum::response::Response> {
+    if collection == USERS_COLLECTION && !user.has_role("admin") {
+        return Some(
+            (StatusCode::FORBIDDEN, Json(serde_json::json!({"error": "admin only"})))
+                .into_response(),
+        );
+    }
+    None
 }
 
 async fn list_documents(
+    user: AuthUser,
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     Query(q): Query<ListQuery>,
 ) -> impl IntoResponse {
+    if let Some(r) = rbac_forbid_collection(&user, &name) {
+        return r;
+    }
     let limit = q
         .limit
         .unwrap_or(DEFAULT_LIMIT)
@@ -88,9 +104,13 @@ async fn list_documents(
 }
 
 async fn get_document(
+    user: AuthUser,
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, String)>,
 ) -> impl IntoResponse {
+    if let Some(r) = rbac_forbid_collection(&user, &name) {
+        return r;
+    }
     let store = state.store.read().await;
     let col = match store.get_collection(&name) {
         Some(c) => c,
@@ -103,10 +123,14 @@ async fn get_document(
 }
 
 async fn insert_document(
+    user: AuthUser,
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
+    if let Some(r) = rbac_forbid_collection(&user, &name) {
+        return r;
+    }
     let mut payload = payload;
     let obj = match payload.as_object_mut() {
         Some(o) => o,
@@ -127,10 +151,14 @@ async fn insert_document(
 }
 
 async fn upsert_document(
+    user: AuthUser,
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, String)>,
     Json(payload): Json<serde_json::Value>,
 ) -> impl IntoResponse {
+    if let Some(r) = rbac_forbid_collection(&user, &name) {
+        return r;
+    }
     let mut payload = payload;
     let obj = match payload.as_object_mut() {
         Some(o) => {
@@ -148,9 +176,13 @@ async fn upsert_document(
 }
 
 async fn delete_document(
+    user: AuthUser,
     State(state): State<Arc<AppState>>,
     Path((name, id)): Path<(String, String)>,
 ) -> impl IntoResponse {
+    if let Some(r) = rbac_forbid_collection(&user, &name) {
+        return r;
+    }
     let mut store = state.store.write().await;
     match store.remove_document(&name, &id) {
         Ok(Some(_)) => (StatusCode::NO_CONTENT, ()).into_response(),

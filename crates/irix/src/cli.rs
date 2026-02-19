@@ -47,6 +47,20 @@ pub enum Commands {
     Restore {
         path: PathBuf,
     },
+
+    /// Promote a user to admin role (requires existing admin or direct access)
+    User {
+        #[command(subcommand)]
+        command: UserCommands,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum UserCommands {
+    /// Promote a user to admin role
+    Promote {
+        email: String,
+    },
 }
 
 impl Cli {
@@ -63,6 +77,7 @@ impl Commands {
             Commands::Start { .. } => "start",
             Commands::Snapshot { .. } => "snapshot",
             Commands::Restore { .. } => "restore",
+            Commands::User { .. } => "user",
         }
     }
 }
@@ -71,7 +86,36 @@ pub fn cmd_init(config: &Config) -> anyhow::Result<()> {
     let dir = config.data_dir().parent().unwrap_or(std::path::Path::new(".irix"));
     std::fs::create_dir_all(dir)?;
     std::fs::create_dir_all(config.data_dir())?;
+    
+    // Create config file if it doesn't exist
+    let config_path = dir.join("config.toml");
+    if !config_path.exists() {
+        use rand::Rng;
+        let mut rng = rand::thread_rng();
+        let secret: String = (0..64)
+            .map(|_| rng.sample(rand::distributions::Alphanumeric) as char)
+            .collect();
+        
+        let config_content = format!(
+            r#"[server]
+bind = "127.0.0.1:4123"
+
+[data]
+dir = ".irix/data"
+
+[auth]
+# JWT secret (generated automatically)
+# Keep this secret secure! Can also be set via IRIX_JWT_SECRET env var
+jwt_secret = "{}"
+"#,
+            secret
+        );
+        std::fs::write(&config_path, config_content)?;
+        tracing::info!("Created config file at {}", config_path.display());
+    }
+    
     tracing::info!("Initialized IrixDB at {}", config.data_dir().display());
+    tracing::info!("Config: {}", config_path.display());
     Ok(())
 }
 
@@ -106,5 +150,48 @@ pub fn cmd_restore(config: &Config, path: PathBuf) -> anyhow::Result<()> {
         }
     }
     tracing::info!("Restored snapshot from {} into {}", path.display(), data_dir.display());
+    Ok(())
+}
+
+pub fn cmd_user_promote(config: &Config, email: String) -> anyhow::Result<()> {
+    let email = email.trim().to_lowercase();
+    let mut store = irix_db::Store::open(config.data_dir().as_path())?;
+    let col = store.collection("_users");
+    let doc = match col.get(&email) {
+        Some(d) => d,
+        None => {
+            tracing::error!("User not found: {}", email);
+            return Err(anyhow::anyhow!("User not found"));
+        }
+    };
+    let mut user_doc = doc.as_value().clone();
+    if let Some(obj) = user_doc.as_object_mut() {
+        let roles = obj
+            .get("roles")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!([]).as_array().unwrap().clone());
+        let mut roles_vec: Vec<String> = roles
+            .iter()
+            .filter_map(|v| v.as_str().map(String::from))
+            .collect();
+        if !roles_vec.contains(&"admin".to_string()) {
+            roles_vec.push("admin".to_string());
+            obj.insert(
+                "roles".to_string(),
+                serde_json::Value::Array(
+                    roles_vec
+                        .into_iter()
+                        .map(|r| serde_json::Value::String(r))
+                        .collect(),
+                ),
+            );
+            let updated_doc = irix_db::Document::new(user_doc);
+            store.insert_document("_users", updated_doc)?;
+            tracing::info!("Promoted {} to admin", email);
+        } else {
+            tracing::info!("{} is already an admin", email);
+        }
+    }
     Ok(())
 }

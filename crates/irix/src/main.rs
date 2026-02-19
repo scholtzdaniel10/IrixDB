@@ -6,6 +6,7 @@ use clap::Parser;
 use std::path::PathBuf;
 use tracing_subscriber::EnvFilter;
 
+mod auth;
 mod cli;
 mod config;
 mod server;
@@ -22,12 +23,15 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let config = Config::load(cli.config_path())?;
 
-    match cli {
-        Cli::Init { .. } => cli::cmd_init(&config)?,
-        Cli::Dev { .. } => server::run_dev(config).await?,
-        Cli::Start { .. } => server::run(config).await?,
-        Cli::Snapshot { path, .. } => cli::cmd_snapshot(&config, path)?,
-        Cli::Restore { path, .. } => cli::cmd_restore(&config, path)?,
+    match &cli.command {
+        cli::Commands::Init { .. } => cli::cmd_init(&config)?,
+        cli::Commands::Dev { .. } => server::run_dev(config).await?,
+        cli::Commands::Start { .. } => server::run(config).await?,
+        cli::Commands::Snapshot { path, .. } => cli::cmd_snapshot(&config, path.clone())?,
+        cli::Commands::Restore { path, .. } => cli::cmd_restore(&config, path.clone())?,
+        cli::Commands::User { command } => match command {
+            cli::UserCommands::Promote { email } => cli::cmd_user_promote(&config, email.clone())?,
+        },
     }
 
     Ok(())
